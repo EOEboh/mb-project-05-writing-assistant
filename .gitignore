@@ -1,0 +1,14 @@
+# Compiled binary
+bin/
+
+# SQLite database — created at runtime, not tracked in version control
+*.db
+*.db-shm
+*.db-wal
+
+# Environment variables
+.env
+
+# OS files
+.DS_Store
+Thumbs.db
