@@ -1,17 +1,507 @@
+{{/*
+  index.html — six named Go templates used by the Writing Assistant.
+
+  Template          Served by          When
+  "index"           h.Index            GET / — full page
+  "note-list"       h.ListNotes        GET /notes — sidebar fragment (HTMX)
+  "editor"          h.GetNote          GET /notes/{id} — editor fragment (HTMX)
+                    h.CreateNote       POST /notes — new note editor (HTMX)
+  "save-status"     h.UpdateNote       PUT /notes/{id} — save indicator (HTMX)
+  "ai-result"       h.AICommand        POST /ai/command — AI suggestion panel (HTMX)
+  "empty-editor"    DeleteNote event   noteClosed server event clears the editor
+
+  All share the CSS defined in the "index" style block because they live in
+  the same file — the same pattern established in Project 03.
+*/}}
+
+{{define "index"}}
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Bootcamp Scaffold</title>
-    <link rel="stylesheet" href="/static/style.css">
-    <!-- HTMX: progressive enhancement for server interactions -->
-    <script src="https://unpkg.com/htmx.org@1.9.12" defer></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Writing Assistant — Project 05</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://unpkg.com/htmx.org@1.9.12" defer></script>
+
+  <style>
+    /* ── Layout ──────────────────────────────────────────────────────────── */
+    body { display:flex; flex-direction:column; height:100vh; overflow:hidden; }
+
+    /* ── Header ──────────────────────────────────────────────────────────── */
+    header {
+      display:flex; align-items:center; gap:12px;
+      padding:12px 20px; border-bottom:1px solid var(--border); flex-shrink:0;
+    }
+    .logo { width:28px; height:28px; background:var(--accent); border-radius:6px; display:grid; place-items:center; font-size:13px; color:#000; font-weight:700; }
+    header h1 { font-size:0.9rem; font-weight:600; }
+    .model-badge { margin-left:auto; font-family:var(--font-mono); font-size:0.65rem; color:var(--accent); background:var(--accent-dim); padding:3px 10px; border-radius:99px; border:1px solid var(--accent); }
+
+    /* ── Workspace (sidebar + editor) ────────────────────────────────────── */
+    .workspace { display:flex; flex:1; overflow:hidden; }
+
+    /* ── Sidebar ──────────────────────────────────────────────────────────── */
+    aside {
+      width:240px; flex-shrink:0;
+      border-right:1px solid var(--border);
+      display:flex; flex-direction:column;
+      overflow:hidden;
+    }
+
+    .sidebar-header {
+      display:flex; align-items:center; justify-content:space-between;
+      padding:12px 16px; border-bottom:1px solid var(--border); flex-shrink:0;
+    }
+    .sidebar-label { font-size:0.7rem; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color:var(--text-muted); }
+
+    /* New Note button */
+    .new-note-btn {
+      background:transparent; border:1px solid var(--border); border-radius:6px;
+      color:var(--text-muted); font-size:0.75rem; padding:4px 10px; cursor:pointer;
+      transition:border-color 0.15s, color 0.15s;
+    }
+    .new-note-btn:hover { border-color:var(--accent); color:var(--accent); }
+
+    /* Note list */
+    #note-list { flex:1; overflow-y:auto; padding:8px; }
+    #note-list::-webkit-scrollbar { width:3px; }
+    #note-list::-webkit-scrollbar-thumb { background:var(--border); border-radius:4px; }
+
+    /* ── Note list items (rendered by "note-list" template) ──────────────── */
+    .note-item {
+      padding:10px 12px; border-radius:8px; cursor:pointer;
+      margin-bottom:4px; border:1px solid transparent;
+      transition:background 0.12s, border-color 0.12s;
+    }
+    .note-item:hover { background:var(--surface); border-color:var(--border); }
+    .note-item.active { background:var(--surface); border-color:var(--accent); }
+
+    .note-item-title { font-size:0.88rem; font-weight:500; color:var(--text); margin-bottom:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .note-item-meta  { font-size:0.72rem; color:var(--text-muted); }
+
+    .note-list-empty { padding:24px 12px; font-size:0.82rem; color:var(--text-muted); text-align:center; }
+
+    /* ── Editor area ──────────────────────────────────────────────────────── */
+    #editor {
+      flex:1; display:flex; flex-direction:column; overflow:hidden;
+    }
+
+    /* Empty state (no note open) */
+    .empty-editor {
+      flex:1; display:flex; flex-direction:column;
+      align-items:center; justify-content:center;
+      gap:10px; color:var(--text-muted); text-align:center; padding:24px;
+    }
+    .empty-editor .icon { font-size:2rem; opacity:0.35; }
+    .empty-editor p { font-size:0.88rem; max-width:260px; line-height:1.5; }
+
+    /* ── Note editor (rendered by "editor" template) ──────────────────────── */
+    .note-editor { display:flex; flex-direction:column; height:100%; overflow:hidden; }
+
+    /* Title input */
+    .note-title-input {
+      width:100%; background:transparent; border:none;
+      border-bottom:1px solid var(--border);
+      color:var(--text); font-family:var(--font-sans);
+      font-size:1.15rem; font-weight:600;
+      padding:16px 20px 14px; outline:none;
+      transition:border-color 0.15s;
+    }
+    .note-title-input:focus { border-color:var(--accent); }
+    .note-title-input::placeholder { color:var(--text-muted); }
+
+    /* AI command toolbar */
+    .command-toolbar {
+      display:flex; align-items:center; gap:8px;
+      padding:8px 20px; border-bottom:1px solid var(--border);
+      flex-wrap:wrap; flex-shrink:0; min-height:42px;
+    }
+    .toolbar-hint { font-size:0.75rem; color:var(--text-muted); flex:1; }
+
+    .command-buttons { display:none; gap:6px; }
+    .command-buttons.visible { display:flex; }
+
+    .cmd-btn {
+      background:transparent; border:1px solid var(--border); border-radius:6px;
+      color:var(--text-muted); font-size:0.75rem; padding:4px 12px; cursor:pointer;
+      transition:border-color 0.15s, color 0.15s, background 0.15s;
+    }
+    .cmd-btn:hover { border-color:var(--accent); color:var(--accent); }
+
+    /* HTMX loading indicator for AI commands */
+    .htmx-indicator { opacity:0; transition:opacity 200ms ease; display:flex; align-items:center; gap:6px; font-size:0.78rem; color:var(--text-muted); }
+    .htmx-indicator.htmx-request, .htmx-request .htmx-indicator { opacity:1; }
+    .spinner-ring { width:12px; height:12px; border:2px solid var(--border); border-top-color:var(--accent); border-radius:50%; animation:spin 0.7s linear infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+
+    /* Content textarea */
+    #note-content {
+      flex:1; background:transparent; border:none;
+      color:var(--text); font-family:var(--font-sans);
+      font-size:0.94rem; line-height:1.75;
+      padding:20px; resize:none; outline:none;
+      overflow-y:auto;
+    }
+    #note-content::placeholder { color:var(--text-muted); }
+    #note-content::-webkit-scrollbar { width:4px; }
+    #note-content::-webkit-scrollbar-thumb { background:var(--border); border-radius:4px; }
+
+    /* ── AI result panel ──────────────────────────────────────────────────── */
+    .ai-suggestion {
+      border-top:1px solid var(--border); background:var(--surface);
+      flex-shrink:0; animation:slideUp 0.2s ease;
+    }
+    @keyframes slideUp { from { transform:translateY(8px); opacity:0; } to { transform:translateY(0); opacity:1; } }
+
+    .suggestion-header {
+      display:flex; align-items:center; justify-content:space-between;
+      padding:8px 16px; border-bottom:1px solid var(--border);
+    }
+    .command-tag { font-size:0.7rem; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color:var(--accent); }
+    .dismiss-btn { background:transparent; border:none; color:var(--text-muted); cursor:pointer; font-size:1rem; line-height:1; }
+    .dismiss-btn:hover { color:var(--text); }
+
+    .suggestion-body { padding:14px 16px; max-height:160px; overflow-y:auto; }
+    .suggestion-result {
+      display:none;
+      font-size:0.9rem; color:var(--text); line-height:1.65;
+      white-space:pre-wrap;
+    }
+    .suggestion-result.visible { display:block; }
+
+    /* Hidden textarea holds the raw result for the Apply JS function */
+    #suggestion-text { display:none; }
+
+    .suggestion-error { font-size:0.88rem; color:#f87171; }
+
+    .suggestion-footer {
+      display:flex; gap:8px; padding:10px 16px;
+      border-top:1px solid var(--border);
+    }
+    .apply-btn {
+      background:var(--accent); border:none; border-radius:6px;
+      color:#000; font-size:0.82rem; font-weight:600; padding:6px 16px;
+      cursor:pointer; transition:opacity 0.15s;
+    }
+    .apply-btn:hover { opacity:0.85; }
+    .discard-btn {
+      background:transparent; border:1px solid var(--border); border-radius:6px;
+      color:var(--text-muted); font-size:0.82rem; padding:6px 12px; cursor:pointer;
+    }
+    .discard-btn:hover { border-color:var(--text-muted); color:var(--text); }
+
+    /* ── Footer / save status ─────────────────────────────────────────────── */
+    .note-footer {
+      display:flex; align-items:center; justify-content:space-between;
+      padding:6px 20px; border-top:1px solid var(--border);
+      flex-shrink:0;
+    }
+    #save-status { font-size:0.72rem; color:var(--text-muted); font-family:var(--font-mono); }
+    .save-error   { color:#f87171; }
+
+    .delete-btn {
+      background:transparent; border:none; color:var(--text-muted);
+      font-size:0.75rem; cursor:pointer; transition:color 0.15s;
+    }
+    .delete-btn:hover { color:#f87171; }
+  </style>
 </head>
 <body>
-    <main>
-        <h1>Bootcamp Scaffold</h1>
-        <p>Replace this template with your own project UI</p>
-    </main>
+
+  <header>
+    <div class="logo">◈</div>
+    <h1>Writing Assistant</h1>
+    <span class="model-badge">llama3.2:3b · ollama</span>
+  </header>
+
+  <div class="workspace">
+
+    <!-- ── Sidebar ─────────────────────────────────────────────────────── -->
+    <aside>
+      <div class="sidebar-header">
+        <span class="sidebar-label">Notes</span>
+        <!--
+          hx-post="/notes"        → creates a new blank note
+          hx-target="#editor"     → renders the editor fragment here
+          hx-swap="innerHTML"     → replaces the editor area content
+          Server also fires HX-Trigger: noteListChanged to refresh the list
+        -->
+        <button
+          class="new-note-btn"
+          hx-post="/notes"
+          hx-target="#editor"
+          hx-swap="innerHTML"
+          title="New note"
+        >+ New</button>
+      </div>
+
+      <!--
+        The note list loads on page load (hx-trigger="load") and again
+        whenever the server fires the "noteListChanged" custom event.
+        This is the HTMX server-event pattern: the server sets the
+        HX-Trigger response header; HTMX dispatches the named event on
+        the body; elements listening via "from:body" refresh.
+      -->
+      <div
+        id="note-list"
+        hx-get="/notes"
+        hx-trigger="load, noteListChanged from:body"
+        hx-swap="innerHTML"
+      ></div>
+    </aside>
+
+    <!-- ── Editor area ─────────────────────────────────────────────────── -->
+    <!--
+      #editor is the HTMX swap target for note open, create, and delete.
+      On delete, the handler returns the "empty-editor" fragment which
+      replaces the editor innerHTML via the delete button's hx-target.
+    -->
+    <div id="editor">
+      <div class="empty-editor">
+        <span class="icon">◈</span>
+        <p>Select a note from the sidebar or click <strong>+ New</strong> to start writing.</p>
+      </div>
+    </div>
+
+  </div>
+
 </body>
 </html>
+{{end}}
+
+
+{{/* ── Note list fragment ──────────────────────────────────────────────────── */}}
+{{define "note-list"}}
+{{if not .Notes}}
+  <div class="note-list-empty">No notes yet. Click + New to start.</div>
+{{else}}
+  {{range .Notes}}
+  <div
+    class="note-item"
+    hx-get="/notes/{{.ID}}"
+    hx-target="#editor"
+    hx-swap="innerHTML"
+    hx-push-url="/notes/{{.ID}}"
+    title="{{.Title}}"
+  >
+    <div class="note-item-title">{{.Title}}</div>
+    <div class="note-item-meta">{{formatTime .UpdatedAt}}</div>
+  </div>
+  {{end}}
+{{end}}
+{{end}}
+
+
+{{/* ── Note editor fragment ───────────────────────────────────────────────── */}}
+{{define "editor"}}
+<div class="note-editor">
+
+  <!--
+    The form wraps both the title and the content textarea so that
+    hx-trigger on the form serialises both fields in one PUT request.
+
+    hx-trigger="keyup changed delay:1500ms from:#note-title,
+                keyup changed delay:1500ms from:#note-content"
+
+      keyup    — fires on every keystroke
+      changed  — HTMX modifier: only fires if the element's value changed
+                 since the last trigger (prevents redundant saves)
+      delay:   — debounce: waits 1500ms after the last keystroke
+      from:    — listen for the event on these specific elements
+
+    This combination gives us auto-save without overwhelming the server.
+  -->
+  <form
+    id="note-form"
+    hx-put="/notes/{{.ID}}"
+    hx-trigger="keyup changed delay:1500ms from:#note-title, keyup changed delay:1500ms from:#note-content"
+    hx-target="#save-status"
+    hx-swap="innerHTML"
+  >
+    <input
+      type="text"
+      id="note-title"
+      name="title"
+      class="note-title-input"
+      value="{{.Title}}"
+      placeholder="Untitled"
+      autocomplete="off"
+    >
+
+    <!-- AI command toolbar — buttons reveal on text selection -->
+    <div class="command-toolbar">
+      <span class="toolbar-hint" id="toolbar-hint">Select text to use AI commands</span>
+      <div class="command-buttons" id="command-buttons">
+        <button type="button" class="cmd-btn" onclick="runCommand('summarize')">Summarize</button>
+        <button type="button" class="cmd-btn" onclick="runCommand('expand')">Expand</button>
+        <button type="button" class="cmd-btn" onclick="runCommand('fix')">Fix Grammar</button>
+        <button type="button" class="cmd-btn" onclick="runCommand('rephrase')">Rephrase</button>
+      </div>
+      <div id="ai-spinner" class="htmx-indicator">
+        <div class="spinner-ring"></div>
+        <span>Running command...</span>
+      </div>
+    </div>
+
+    <textarea
+      id="note-content"
+      name="content"
+      placeholder="Start writing..."
+      spellcheck="true"
+    >{{.Content}}</textarea>
+
+  </form><!-- end #note-form -->
+
+  <!--
+    Hidden AI command form — separate from #note-form so its submission
+    does not interfere with auto-save.
+
+    hx-indicator="#ai-spinner" uses the spinner already in the toolbar.
+  -->
+  <form
+    id="ai-form"
+    hx-post="/ai/command"
+    hx-target="#ai-panel"
+    hx-swap="innerHTML"
+    hx-indicator="#ai-spinner"
+  >
+    <input type="hidden" id="ai-text"    name="text">
+    <input type="hidden" id="ai-command" name="command">
+  </form>
+
+  <!-- AI result panel — rendered by the "ai-result" template -->
+  <div id="ai-panel"></div>
+
+  <!-- Footer: save status + delete button -->
+  <div class="note-footer">
+    <span id="save-status">Saved</span>
+    <button
+      class="delete-btn"
+      hx-delete="/notes/{{.ID}}"
+      hx-confirm="Delete this note? This cannot be undone."
+      hx-target="#editor"
+      hx-swap="innerHTML"
+      title="Delete note"
+    >Delete</button>
+  </div>
+
+</div><!-- end .note-editor -->
+
+<script>
+  // ── Selection detection ────────────────────────────────────────────────────
+  // Show command buttons only when the user has selected text in the editor.
+  // This avoids running AI commands against empty selections.
+  const textarea  = document.getElementById('note-content');
+  const cmdBtns   = document.getElementById('command-buttons');
+  const hint      = document.getElementById('toolbar-hint');
+
+  // Store selection boundaries so applySuggestion() can find them later
+  let selStart = 0, selEnd = 0;
+
+  function updateToolbar() {
+    const hasSelection = textarea.selectionStart !== textarea.selectionEnd;
+    cmdBtns.classList.toggle('visible', hasSelection);
+    hint.style.display = hasSelection ? 'none' : 'block';
+  }
+
+  textarea.addEventListener('mouseup',  updateToolbar);
+  textarea.addEventListener('keyup',    updateToolbar);
+  textarea.addEventListener('select',   updateToolbar);
+
+  // ── Running a command ──────────────────────────────────────────────────────
+  function runCommand(command) {
+    selStart = textarea.selectionStart;
+    selEnd   = textarea.selectionEnd;
+
+    const selected = textarea.value.substring(selStart, selEnd);
+    if (!selected.trim()) {
+      alert('Select some text in the editor first.');
+      return;
+    }
+
+    document.getElementById('ai-text').value    = selected;
+    document.getElementById('ai-command').value = command;
+
+    // Trigger the hidden AI form submit — HTMX handles the POST
+    htmx.trigger(document.getElementById('ai-form'), 'submit');
+  }
+
+  // ── Applying the suggestion ────────────────────────────────────────────────
+  // Reads the raw result from the hidden textarea in the ai-result fragment,
+  // replaces the selection in the editor, then triggers an auto-save.
+  function applySuggestion() {
+    const result = document.getElementById('suggestion-text')?.value;
+    if (!result) return;
+
+    const before = textarea.value.substring(0, selStart);
+    const after  = textarea.value.substring(selEnd);
+    textarea.value = before + result + after;
+
+    // Restore cursor to the end of the inserted text
+    const newEnd = selStart + result.length;
+    textarea.setSelectionRange(newEnd, newEnd);
+    textarea.focus();
+
+    // Trigger debounced auto-save via the note form
+    htmx.trigger(document.getElementById('note-form'), 'keyup');
+
+    closeSuggestion();
+  }
+
+  function closeSuggestion() {
+    document.getElementById('ai-panel').innerHTML = '';
+    updateToolbar();
+  }
+</script>
+{{end}}
+
+
+{{/* ── Save status fragment ────────────────────────────────────────────────── */}}
+{{define "save-status"}}
+{{if .Error}}
+  <span class="save-error">⚠ {{.Error}}</span>
+{{else}}
+  Saved just now
+{{end}}
+{{end}}
+
+
+{{/* ── AI result fragment ──────────────────────────────────────────────────── */}}
+{{define "ai-result"}}
+<div class="ai-suggestion">
+  <div class="suggestion-header">
+    <span class="command-tag">{{.Command}}</span>
+    <button class="dismiss-btn" onclick="closeSuggestion()" title="Dismiss">✕</button>
+  </div>
+
+  <div class="suggestion-body">
+    {{if .Error}}
+      <p class="suggestion-error">⚠ {{.Error}}</p>
+    {{else}}
+      {{/* Visible pre-formatted result for the user to read */}}
+      <div class="suggestion-result visible">{{.Result}}</div>
+      {{/* Hidden textarea: JavaScript reads from this to apply the replacement */}}
+      <textarea id="suggestion-text">{{.Result}}</textarea>
+    {{end}}
+  </div>
+
+  {{if not .Error}}
+  <div class="suggestion-footer">
+    <button class="apply-btn"   onclick="applySuggestion()">Apply</button>
+    <button class="discard-btn" onclick="closeSuggestion()">Discard</button>
+  </div>
+  {{end}}
+</div>
+
+
+{{/* ── Empty editor state fragment ──────────────────────────────────────────── */}}
+{{define "empty-editor"}}
+<div class="empty-editor">
+  <span class="icon">◈</span>
+  <p>Select a note from the sidebar or click <strong>+ New</strong> to start writing.</p>
+</div>
+{{end}}
+{{end}}
